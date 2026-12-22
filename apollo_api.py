@@ -2,8 +2,12 @@ import base64, hashlib, json, os, secrets, sqlite3, time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import parse_qs, urlparse
 
+DB_URL = os.environ.get("DATABASE_URL", "").strip()
 DB_PATH = os.environ.get("APOLLO_DB", "apollo.db")
-SKIN_DIR = os.environ.get("APOLLO_SKINS", "skins")
+USE_PG = DB_URL.startswith("postgres")
+if USE_PG:
+    import psycopg2
+
 SESSIONS = {}
 SERVERS = {
     "apollo01": {
@@ -14,11 +18,20 @@ SERVERS = {
     }
 }
 
+def get_conn():
+    if USE_PG:
+        return psycopg2.connect(DB_URL)
+    return sqlite3.connect(DB_PATH)
+
 def init_storage():
-    os.makedirs(SKIN_DIR, exist_ok=True)
-    conn = sqlite3.connect(DB_PATH)
-    conn.execute("CREATE TABLE IF NOT EXISTS users (username TEXT PRIMARY KEY, passhash TEXT, created_at INTEGER)")
+    conn = get_conn()
+    cur = conn.cursor()
+    if USE_PG:
+        cur.execute("CREATE TABLE IF NOT EXISTS users (username TEXT PRIMARY KEY, passhash TEXT, created_at BIGINT, skin_b64 TEXT)")
+    else:
+        cur.execute("CREATE TABLE IF NOT EXISTS users (username TEXT PRIMARY KEY, passhash TEXT, created_at INTEGER, skin_b64 TEXT)")
     conn.commit()
+    cur.close()
     conn.close()
 
 def hash_pw(pw):
@@ -27,9 +40,13 @@ def hash_pw(pw):
 def render_portal(msg="", is_err=False):
     color = "#ff5c5c" if is_err else "#ebb234"
     banner = f'\x3cdiv style="padding:10px;margin-bottom:14px;border:1px solid {color};color:{color};border-radius:6px;"\x3e{msg}\x3c/div\x3e' if msg else ""
-    conn = sqlite3.connect(DB_PATH)
-    user_count = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+    conn = get_conn()
+    cur = conn.cursor()
+    cur.execute("SELECT COUNT(*) FROM users")
+    user_count = cur.fetchone()[0]
+    cur.close()
     conn.close()
+    db_mode = "PostgreSQL (Persistent)" if USE_PG else "SQLite (Local)"
     return f"""\x3c!DOCTYPE html\x3e\x3chtml\x3e\x3chead\x3e\x3cmeta charset="utf-8"\x3e\x3cmeta name="viewport" content="width=device-width,initial-scale=1"\x3e
 \x3ctitle\x3eClassiCube Apollo\x3c/title\x3e\x3cstyle\x3e
 body{{background:#121622;color:#f0f4ff;font-family:sans-serif;display:flex;justify-content:center;padding:20px;margin:0}}
@@ -47,7 +64,7 @@ hr{{border:0;border-top:1px solid #262e44;margin:18px 0}} .stats{{font-size:12px
 \x3cinput type="password" id="sp" placeholder="Password" style="margin-top:8px"\x3e
 \x3cinput type="file" id="sf" accept="image/png" style="margin-top:8px"\x3e
 \x3cbutton type="button" onclick="upSkin()"\x3eUpload Skin\x3c/button\x3e
-\x3cdiv class="stats"\x3ePlayers: {user_count} | Servers: {len(SERVERS)}\x3c/div\x3e\x3c/div\x3e
+\x3cdiv class="stats"\x3ePlayers: {user_count} | Servers: {len(SERVERS)} | DB: {db_mode}\x3c/div\x3e\x3c/div\x3e
 \x3cscript\x3easync function upSkin(){{const f=document.getElementById('sf').files[0];if(!f)return alert('Pick a PNG');const r=new FileReader();r.onload=async()=>{{const res=await fetch('/api/skin_upload',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{username:document.getElementById('su').value,password:document.getElementById('sp').value,png_b64:r.result.split(',')[1]}})}});const j=await res.json();alert(j.ok?'Skin uploaded!':j.error)}};r.readAsDataURL(f)}}\x3c/script\x3e
 \x3c/body\x3e\x3c/html\x3e""".encode("utf-8")
 
@@ -78,6 +95,7 @@ class ApolloHandler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = urlparse(self.path).path.rstrip("/") or "/"
+        p = "%s" if USE_PG else "?"
         if path == "/api/login":
             user = self.get_session_user()
             self.send_json({"username": user, "authenticated": user is not None, "token": secrets.token_hex(16), "errors": []})
@@ -89,9 +107,15 @@ class ApolloHandler(BaseHTTPRequestHandler):
             s = SERVERS.get(path.split("/")[-1])
             self.send_json({"servers": [] if not s else [{"hash": s["hash"], "name": s["name"], "ip": s["ip"], "port": s["port"], "mppass": s["mppass"], "players": s["players"], "maxplayers": s["maxplayers"], "software": s["software"], "uptime": 60, "country_abbr": "RU"}]})
         elif path.startswith("/skin/") and path.endswith(".png"):
-            fpath = os.path.join(SKIN_DIR, f"{os.path.basename(path)[:-4].lower()}.png")
-            if os.path.isfile(fpath):
-                png = open(fpath, "rb").read()
+            uname = os.path.basename(path)[:-4].lower()
+            conn = get_conn()
+            cur = conn.cursor()
+            cur.execute(f"SELECT skin_b64 FROM users WHERE LOWER(username)={p}", (uname,))
+            row = cur.fetchone()
+            cur.close()
+            conn.close()
+            if row and row[0]:
+                png = base64.b64decode(row[0])
                 self.send_response(200)
                 self.send_header("Content-Type", "image/png")
                 self.send_header("Content-Length", str(len(png)))
@@ -109,6 +133,7 @@ class ApolloHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         path = urlparse(self.path).path.rstrip("/")
         raw = self.rfile.read(int(self.headers.get("Content-Length", 0))).decode("utf-8", errors="ignore")
+        p = "%s" if USE_PG else "?"
         if path == "/acc/register":
             data = parse_qs(raw)
             user = data.get("username", [""])[0].strip()
@@ -117,20 +142,27 @@ class ApolloHandler(BaseHTTPRequestHandler):
                 return self.send_html(render_portal("Invalid username (2-16 letters, numbers, or _).", True))
             if len(pw) < 3:
                 return self.send_html(render_portal("Password must be at least 3 characters.", True))
-            conn = sqlite3.connect(DB_PATH)
-            if conn.execute("SELECT 1 FROM users WHERE LOWER(username)=LOWER(?)", (user,)).fetchone():
+            conn = get_conn()
+            cur = conn.cursor()
+            cur.execute(f"SELECT 1 FROM users WHERE LOWER(username)=LOWER({p})", (user,))
+            if cur.fetchone():
+                cur.close()
                 conn.close()
                 return self.send_html(render_portal("Username already taken!", True))
-            conn.execute("INSERT INTO users VALUES (?, ?, ?)", (user, hash_pw(pw), int(time.time())))
+            cur.execute(f"INSERT INTO users (username, passhash, created_at, skin_b64) VALUES ({p}, {p}, {p}, NULL)", (user, hash_pw(pw), int(time.time())))
             conn.commit()
+            cur.close()
             conn.close()
             self.send_html(render_portal(f"Account '{user}' created! You can now Sign In inside ClassiCube Apollo."))
         elif path == "/api/login":
             data = parse_qs(raw)
             user = data.get("username", [""])[0].strip()
             pw = data.get("password", [""])[0]
-            conn = sqlite3.connect(DB_PATH)
-            row = conn.execute("SELECT username, passhash FROM users WHERE LOWER(username)=LOWER(?)", (user,)).fetchone()
+            conn = get_conn()
+            cur = conn.cursor()
+            cur.execute(f"SELECT username, passhash FROM users WHERE LOWER(username)=LOWER({p})", (user,))
+            row = cur.fetchone()
+            cur.close()
             conn.close()
             if not row:
                 return self.send_json({"username": None, "authenticated": False, "token": "", "errors": ["username"]})
@@ -142,13 +174,20 @@ class ApolloHandler(BaseHTTPRequestHandler):
         elif path == "/api/skin_upload":
             try:
                 b = json.loads(raw)
-                conn = sqlite3.connect(DB_PATH)
-                row = conn.execute("SELECT username, passhash FROM users WHERE LOWER(username)=LOWER(?)", (b.get("username", "").strip(),)).fetchone()
-                conn.close()
-                png = base64.b64decode(b.get("png_b64", ""))
+                conn = get_conn()
+                cur = conn.cursor()
+                cur.execute(f"SELECT username, passhash FROM users WHERE LOWER(username)=LOWER({p})", (b.get("username", "").strip(),))
+                row = cur.fetchone()
+                b64 = b.get("png_b64", "")
+                png = base64.b64decode(b64)
                 if not row or row[1] != hash_pw(b.get("password", "")) or not png.startswith(b"\x89PNG"):
+                    cur.close()
+                    conn.close()
                     return self.send_json({"ok": False, "error": "Invalid login or non-PNG file"})
-                open(os.path.join(SKIN_DIR, f"{row[0].lower()}.png"), "wb").write(png)
+                cur.execute(f"UPDATE users SET skin_b64={p} WHERE username={p}", (b64, row[0]))
+                conn.commit()
+                cur.close()
+                conn.close()
                 self.send_json({"ok": True})
             except Exception as e:
                 self.send_json({"ok": False, "error": str(e)})
@@ -168,5 +207,5 @@ class ApolloHandler(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     init_storage()
     p = int(os.environ.get("PORT", 8080))
-    print(f"ClassiCube Apollo Web & API running on port {p}")
+    print(f"ClassiCube Apollo Web & API running on port {p} (PG={USE_PG})")
     HTTPServer(("0.0.0.0", p), ApolloHandler).serve_forever()
