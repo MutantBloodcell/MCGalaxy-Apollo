@@ -70,7 +70,7 @@ button,.btn{{display:inline-block;margin-top:10px;padding:9px 16px;border:none;b
 .grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}}
 \x3c/style\x3e\x3c/head\x3e\x3cbody\x3e
 \x3cdiv class="nav"\x3e\x3cdiv class="links"\x3e\x3cspan class="brand"\x3e★ ClassiCube Apollo\x3c/span\x3e
-\x3ca href="/"\x3eHome\x3c/a\x3e\x3ca href="/servers"\x3eServers\x3c/a\x3e\x3ca href="/players"\x3ePlayers\x3c/a\x3e\x3ca href="/forums"\x3eForums\x3c/a\x3e\x3ca href="/downloads"\x3eDownloads\x3c/a\x3e\x3c/div\x3e
+\x3ca href="/"\x3eHome\x3c/a\x3e\x3ca href="/servers"\x3eServers\x3c/a\x3e\x3ca href="/players"\x3ePlayers\x3c/a\x3e\x3ca href="/forum"\x3eForums\x3c/a\x3e\x3ca href="/downloads"\x3eDownloads\x3c/a\x3e\x3c/div\x3e
 \x3cdiv class="meta"\x3e{auth_bar}\x3c/div\x3e\x3c/div\x3e
 \x3cdiv class="wrap"\x3e{banner}{body_html}\x3c/div\x3e\x3c/body\x3e\x3c/html\x3e""".encode("utf-8")
 
