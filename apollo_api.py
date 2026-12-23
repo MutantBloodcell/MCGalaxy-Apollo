@@ -97,7 +97,8 @@ class ApolloHandler(BaseHTTPRequestHandler):
             expired = [k for k, v in SERVERS.items() if now - v.get("last_hb", now) > 120]
             for k in expired:
                 del SERVERS[k]
-            out = [{"hash": s["hash"], "name": s["name"], "players": s["players"], "maxplayers": s["maxplayers"], "software": s["software"], "featured": s.get("featured", False), "uptime": max(1, now - s["start_time"]), "country_abbr": s.get("country_abbr", "RU")} for s in SERVERS.values()]
+            req_ip = self.headers.get("X-Forwarded-For", self.client_address[0]).split(",")[0].strip()
+            out = [{"hash": s["hash"], "name": s["name"], "ip": ("127.0.0.1" if req_ip == s["ip"] else s["ip"]), "port": s["port"], "mppass": s["mppass"], "players": s["players"], "maxplayers": s["maxplayers"], "software": s["software"], "featured": s.get("featured", False), "uptime": max(1, now - s["start_time"]), "country_abbr": s.get("country_abbr", "RU")} for s in SERVERS.values()]
             self.send_json({"servers": out})
         elif path.startswith("/api/server/"):
             s = SERVERS.get(path.split("/")[-1])
