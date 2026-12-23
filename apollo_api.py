@@ -101,7 +101,11 @@ class ApolloHandler(BaseHTTPRequestHandler):
             self.send_json({"servers": out})
         elif path.startswith("/api/server/"):
             s = SERVERS.get(path.split("/")[-1])
-            self.send_json({"servers": [] if not s else [{"hash": s["hash"], "name": s["name"], "ip": s["ip"], "port": s["port"], "mppass": s["mppass"], "players": s["players"], "maxplayers": s["maxplayers"], "software": s["software"], "uptime": 60, "country_abbr": "RU"}]})
+            if not s:
+                return self.send_json({"servers": []})
+            req_ip = self.headers.get("X-Forwarded-For", self.client_address[0]).split(",")[0].strip()
+            target_ip = "127.0.0.1" if req_ip == s["ip"] else s["ip"]
+            self.send_json({"servers": [{"hash": s["hash"], "name": s["name"], "ip": target_ip, "port": s["port"], "mppass": s["mppass"], "players": s["players"], "maxplayers": s["maxplayers"], "software": s["software"], "uptime": 60, "country_abbr": "RU"}]})
         elif path.startswith("/skin/") and path.endswith(".png"):
             uname = os.path.basename(path)[:-4].lower()
             conn = get_conn()
