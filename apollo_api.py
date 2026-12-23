@@ -9,14 +9,7 @@ if USE_PG:
     import psycopg2
 
 SESSIONS = {}
-SERVERS = {
-    "apollo01": {
-        "hash": "apollo01", "name": "Apollo Official Hub",
-        "players": 0, "maxplayers": 32, "ip": "127.0.0.1", "port": 25565,
-        "mppass": "apollopass", "software": "MCGalaxy Apollo",
-        "featured": True, "country_abbr": "US", "start_time": int(time.time()) - 120
-    }
-}
+SERVERS = {}
 
 def get_conn():
     if USE_PG:
@@ -101,6 +94,9 @@ class ApolloHandler(BaseHTTPRequestHandler):
             self.send_json({"username": user, "authenticated": user is not None, "token": secrets.token_hex(16), "errors": []})
         elif path == "/api/servers":
             now = int(time.time())
+            expired = [k for k, v in SERVERS.items() if now - v.get("last_hb", now) > 120]
+            for k in expired:
+                del SERVERS[k]
             out = [{"hash": s["hash"], "name": s["name"], "players": s["players"], "maxplayers": s["maxplayers"], "software": s["software"], "featured": s.get("featured", False), "uptime": max(1, now - s["start_time"]), "country_abbr": s.get("country_abbr", "RU")} for s in SERVERS.values()]
             self.send_json({"servers": out})
         elif path.startswith("/api/server/"):
@@ -196,7 +192,7 @@ class ApolloHandler(BaseHTTPRequestHandler):
             ip = self.headers.get("X-Forwarded-For", self.client_address[0]).split(",")[0].strip()
             port = int(d.get("port", ["25565"])[0])
             h = hashlib.md5(f"{ip}:{port}".encode()).hexdigest()[:12]
-            SERVERS[h] = {"hash": h, "name": d.get("name", ["Apollo Server"])[0], "players": int(d.get("users", ["0"])[0]), "maxplayers": int(d.get("max", ["20"])[0]), "ip": ip, "port": port, "mppass": d.get("salt", ["apollopass"])[0], "software": d.get("software", ["MCGalaxy Apollo"])[0], "featured": True, "country_abbr": "RU", "start_time": int(time.time())}
+            SERVERS[h] = {"hash": h, "name": d.get("name", ["Apollo Server"])[0], "players": int(d.get("users", ["0"])[0]), "maxplayers": int(d.get("max", ["20"])[0]), "ip": ip, "port": port, "mppass": d.get("salt", ["apollopass"])[0], "software": d.get("software", ["MCGalaxy Apollo"])[0], "featured": True, "country_abbr": "RU", "start_time": int(time.time()), "last_hb": int(time.time())}
             url = f"{self.headers.get('X-Forwarded-Proto', 'http')}://{self.headers.get('Host', '127.0.0.1:8080')}/play/{h}".encode()
             self.send_response(200)
             self.send_header("Content-Type", "text/plain")
